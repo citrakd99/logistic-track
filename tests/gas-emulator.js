@@ -122,6 +122,7 @@ function createEnv(opts = {}) {
   // helper untuk test
   env.__files = files; env.__folders = folders; env.__props = props; env.__cache = cache;
   env.__addSheetFile = (id, name, tab, rows, tz) => { files[id] = { name, mime: env.MimeType.GOOGLE_SHEETS, updated: Date.now(), ss: new Spreadsheet(id, name, [new Sheet(tab, rows)], tz) }; };
+  env.__addSheetFileTabs = (id, name, tabs, tz) => { files[id] = { name, mime: env.MimeType.GOOGLE_SHEETS, updated: Date.now(), ss: new Spreadsheet(id, name, tabs.map(t => new Sheet(t[0], t[1])), tz) }; };
   env.__addXlsxFile = (id, name, rows) => { files[id] = { name, mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', updated: Date.now(), rows }; };
 
   const ctx = vm.createContext(Object.assign({}, env));

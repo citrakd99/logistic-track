@@ -17,7 +17,7 @@ LoGistic Tracking adalah satu web app untuk memantau **Tracking PR** (permintaan
 
 ```
 GitHub Pages (index.html + assets/)  ──fetch──►  Apps Script (terpasang di Google Sheet Master)
-                                                    │ baca  : Tracking PR (akses Pelihat) ──salin──► tab PR_DATA
+                                                    │ baca  : Tracking PR, semua tab "Tracking PR…" (akses Pelihat) ──salin──► tab PR_DATA
                                                     │ baca  : tab MASTER
                                                     └ tulis : tab TX, ITEMS, LOG (di Master)
 ```

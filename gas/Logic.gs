@@ -83,8 +83,16 @@ function findHeaderRow_(rows) {
  * Parse log book PR 21 kolom (baris data sesudah header).
  * @return {{prs: Object[], items: Object[]}}
  */
-function parsePR_(rows, today) {
-  var prs = {}, prOrder = [], items = [], cur = null, last = null, seen = {};
+function parsePR_(rows, today) { return parsePRTabs_([{ name: '', rows: rows }], today); }
+/**
+ * Parse beberapa tab log book sekaligus (mis. "Tracking PR" + lanjutannya "Tracking PR2").
+ * Tiap item membawa `tab` (nama tab) dan `r` (indeks baris sesudah header di tab itu).
+ * @param {{name:string, rows:Array[]}[]} tabs
+ */
+function parsePRTabs_(tabs, today) {
+  var prs = {}, prOrder = [], items = [], seen = {};
+  tabs.forEach(function (tb) {
+  var rows = tb.rows, cur = null, last = null;
   for (var ri = 0; ri < rows.length; ri++) {
     var r = [];
     for (var c = 0; c < 21; c++) { var v = rows[ri][c]; r.push(typeof v === 'string' ? v.trim() : (v === undefined ? '' : v)); }
@@ -102,6 +110,7 @@ function parsePR_(rows, today) {
         recvQty: pNum_(r[14]), recvUnit: pStr_(r[15]), recvDate: rc[0], sjNo: pStr_(r[17]), supplier: pStr_(r[18]),
         status: normStatus_(pStr_(r[19])), remarks: pStr_(r[20]), r: ri
       };
+      if (tb.name) cur.tab = tb.name;
       var extra = [rel[1], po[1], eta[1], rc[1]].filter(Boolean);
       if (extra.length) cur.remarks = [cur.remarks].concat(extra).filter(Boolean).join('; ');
       if (!cur.status) cur.status = deriveStatus_(cur);
@@ -114,6 +123,7 @@ function parsePR_(rows, today) {
     if (/^u\//i.test(desc) && !p.purpose) p.purpose = desc.slice(2).trim();
     else p.notes = (p.notes + '\n' + desc).trim();
   }
+  });
   var out = prOrder.map(function (k) { var p = prs[k]; p.notes = p.notes.replace(/^Note\s*:\s*\n?/i, '').trim(); return p; });
   items.forEach(function (it, i) {
     var base = it.pr + '--' + (isEmpty_(it.no) ? 'x' : String(it.no).replace(/[^0-9A-Za-z.]/g, '')) + '-' + djb_(normT_(it.desc));
@@ -299,5 +309,5 @@ function cleanTx_(t, stockMap) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { guessKat_, katFrom_, pDate_, pNum_, parsePR_, parseMaster_, prToStockFeed_, buildStock_, openLoans_, validateLedgerChange_, cleanTx_, stockKey_, findHeaderRow_, isVoid_ };
+  module.exports = { guessKat_, katFrom_, pDate_, pNum_, parsePR_, parsePRTabs_, parseMaster_, prToStockFeed_, buildStock_, openLoans_, validateLedgerChange_, cleanTx_, stockKey_, findHeaderRow_, isVoid_ };
 }

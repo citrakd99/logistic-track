@@ -10,7 +10,7 @@
  * POST {action, token?, ...} (text/plain)   → login, setupAdmin, dan aksi admin
  */
 
-var APP_VERSION = '1.9.1';
+var APP_VERSION = '1.10.0';
 var PUBLIC_CACHE_SEC = 60;
 
 function fail_(code, message) { var e = new Error(message); e.code = code; throw e; }
@@ -97,10 +97,10 @@ function doPost(e) {
 /** Deteksi file .gs lama yang tertinggal di proyek Apps Script (fungsi lama menimpa fungsi baru). */
 function staleFiles_() {
   var stale = [];
-  if (String(readValues_).indexOf('tz_(') < 0) stale.push('Data.gs');
+  if (typeof withSourceSs_ !== 'function' || String(withSourceSs_).indexOf('tz_(') < 0) stale.push('Data.gs');
   if (typeof actSetViewerPin_ !== 'function' || String(loadPR_).indexOf('syncPRCopy_') < 0) stale.push('Data.gs/Auth.gs');
   if (String(actSetKat_).indexOf('upsertMaster_') < 0) stale.push('Stock.gs');
-  if (typeof actHapusKendala_ !== 'function' || typeof actSetPics_ !== 'function' || String(actPR_).indexOf('picList_') < 0 || String(listKendala_).indexOf('pDate_') < 0) stale.push('Kendala.gs');
+  if (typeof readPRTabs_ !== 'function' || typeof parsePRTabs_ !== 'function' || typeof actHapusKendala_ !== 'function' || typeof actSetPics_ !== 'function' || String(actPR_).indexOf('picList_') < 0 || String(listKendala_).indexOf('pDate_') < 0) stale.push('Kendala.gs');
   if (typeof saatSheetDiedit !== 'function') stale.push('SheetEdit.gs');
   if (typeof actEditPR_ !== 'function') stale.push('PrEdit.gs');
   if (typeof relayCall_ !== 'function' || typeof writeFotoLinks_ !== 'function' || String(actPR_).indexOf('listFoto_') < 0) stale.push('Foto.gs');
@@ -119,7 +119,7 @@ function srcView_(id) {
 function actGetSettings_() {
   var c = cfg_(), at = props_().getProperty('PR_SYNCED_AT');
   var pc = pinCfg_();
-  return { fotoStore: actFotoStoreInfo_(), prCanWrite: prCanWrite_(), picList: picList_(), staleFiles: staleFiles_(), pin: !!(pc && pc.hash), pinAt: pc && pc.at || null, bound: c.bound, pr: srcView_(c.prId), master: srcView_(c.masterId), db: srcView_(c.dbId), prCopiedAt: at ? +at : null, autoSync: autoSyncOn_() };
+  return { prTabs: prTabsSetting_().join(', '), fotoStore: actFotoStoreInfo_(), prCanWrite: prCanWrite_(), picList: picList_(), staleFiles: staleFiles_(), pin: !!(pc && pc.hash), pinAt: pc && pc.at || null, bound: c.bound, pr: srcView_(c.prId), master: srcView_(c.masterId), db: srcView_(c.dbId), prCopiedAt: at ? +at : null, autoSync: autoSyncOn_() };
 }
 
 /**
@@ -134,11 +134,11 @@ function actSetSources_(me, b) {
   if (masterId && masterId === prId) fail_('invalid', 'Link Master Stok sama dengan link Tracking PR.');
 
   var prInfo = fileInfo_(prId, true);
-  var prVals = readValues_(prInfo, 'TRACKING PR'), hi = findHeaderRow_(prVals);
-  if (hi < 0) fail_('shape', 'Tracking PR: kolom "Deskripsi" tidak ditemukan.');
-  var n = parsePR_(prVals.slice(hi + 1), todayISO_()).items.length;
-  if (!n) fail_('shape', 'Tracking PR: tidak ada item PR yang terbaca.');
-  res.pr = { name: prInfo.name, items: n };
+  var oldTabs = p.getProperty('PR_TABS') || '';
+  if (b.prTabs !== undefined) { var tl = String(b.prTabs || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean).slice(0, 20); if (tl.length) p.setProperty('PR_TABS', tl.join(',')); else p.deleteProperty('PR_TABS'); }
+  var pv; try { pv = parsePRValues_(readPRTabs_(prInfo), prInfo); } catch (e) { if (oldTabs) p.setProperty('PR_TABS', oldTabs); else p.deleteProperty('PR_TABS'); throw e; }
+  var n = pv.items.length;
+  res.pr = { name: prInfo.name, items: n, tabs: pv.source.tabs };
 
   if (masterId) {
     var mInfo = fileInfo_(masterId, true), rows = parseMaster_(readValues_(mInfo, 'MASTER'));
@@ -478,8 +478,8 @@ function fileInfo_(id, fresh) {
   return info;
 }
 
-/** Baca semua nilai satu tab. Google Sheet dibaca langsung; .xlsx dikonversi ke salinan sementara lalu dihapus. */
-function readValues_(info, preferTab) {
+/** Buka file sumber sebagai Spreadsheet (.xlsx dikonversi ke salinan sementara lalu dihapus), jalankan fn(ss, tz). */
+function withSourceSs_(info, fn) {
   var ssId = info.id, tmpId = null;
   if (info.mime !== MimeType.GOOGLE_SHEETS) {
     if (!/spreadsheetml|ms-excel|csv/.test(info.mime)) fail_('source', '"' + info.name + '" bukan file spreadsheet.');
@@ -489,14 +489,52 @@ function readValues_(info, preferTab) {
   }
   try {
     var ss = SpreadsheetApp.openById(ssId), tz; try { tz = tz_(ss.getSpreadsheetTimeZone()); } catch (e) { tz = tz_(); }
-    var sheets = ss.getSheets();
-    var sh = sheets.filter(function (s) { return s.getName().trim().toUpperCase() === preferTab; })[0] || sheets[0];
-    return sh.getDataRange().getValues().map(function (r) {
-      return r.map(function (v) { return isDate_(v) ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : v; });
-    });
+    return fn(ss, tz);
   } finally {
     if (tmpId) { try { Drive.Files.remove(tmpId); } catch (e) { try { DriveApp.getFileById(tmpId).setTrashed(true); } catch (e2) { /* biarkan */ } } }
   }
+}
+function sheetValues_(sh, tz) {
+  return sh.getDataRange().getValues().map(function (r) {
+    return r.map(function (v) { return isDate_(v) ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : v; });
+  });
+}
+/** Baca semua nilai satu tab (tab bernama preferTab, atau tab pertama). */
+function readValues_(info, preferTab) {
+  return withSourceSs_(info, function (ss, tz) {
+    var sheets = ss.getSheets();
+    var sh = sheets.filter(function (s) { return s.getName().trim().toUpperCase() === preferTab; })[0] || sheets[0];
+    return sheetValues_(sh, tz);
+  });
+}
+
+/**
+ * Tab log book Tracking PR yang dibaca. Default (otomatis): semua tab bernama "Tracking PR…"
+ * (mis. "Tracking PR" + lanjutannya "Tracking PR2"), sesuai urutan tab di file.
+ * Tab turunan/rekap ("Belum Selesai", "Ringkasan", "Sheet1") dilewati agar item tidak dobel.
+ * Admin bisa menentukan daftar tab sendiri di Pengaturan (PR_TABS, dipisah koma).
+ */
+var PR_TAB_SKIP = /belum\s*selesai|ringkas|summary|rekap|dashboard/i;
+function prTabsSetting_() { return String(props_().getProperty('PR_TABS') || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean); }
+function pickPRSheets_(ss) {
+  var sheets = ss.getSheets(), want = prTabsSetting_();
+  if (want.length) {
+    var up = sheets.map(function (s) { return s.getName().trim().toUpperCase(); });
+    var picked = want.map(function (w) { var i = up.indexOf(w.toUpperCase()); return i < 0 ? null : sheets[i]; }).filter(Boolean);
+    if (!picked.length) fail_('shape', 'Tab Tracking PR "' + want.join(', ') + '" tidak ditemukan di file. Periksa Pengaturan → Sumber data.');
+    return picked;
+  }
+  var auto = sheets.filter(function (s) { var n = s.getName().trim(); return /^tracking\s*pr/i.test(n) && !PR_TAB_SKIP.test(n); });
+  return auto.length ? auto : [sheets[0]];
+}
+/** Baca semua tab log book PR → [{name, vals}] (tab tanpa header "Deskripsi" dilewati). */
+function readPRTabs_(info) {
+  return withSourceSs_(info, function (ss, tz) {
+    var tabs = pickPRSheets_(ss).map(function (sh) { return { name: sh.getName().trim(), vals: sheetValues_(sh, tz) }; })
+      .filter(function (t) { return findHeaderRow_(t.vals) >= 0; });
+    if (!tabs.length) fail_('shape', 'Tracking PR: kolom "Deskripsi" tidak ditemukan. Pastikan tab memakai format log book.');
+    return tabs;
+  });
 }
 
 /**
@@ -506,34 +544,38 @@ function readValues_(info, preferTab) {
 function loadPR_(fresh) {
   var c = cfg_();
   if (!c.prId) fail_('not_configured', 'Sumber Tracking PR belum diatur admin.');
-  var rev = props_().getProperty('PR_REV') || '', info = fileInfo_(c.prId, fresh), ck = 'pr:' + c.prId + ':' + info.updated + ':' + rev;
+  var rev = (props_().getProperty('PR_REV') || '') + '|' + prTabsSetting_().join(','), info = fileInfo_(c.prId, fresh), ck = 'pr2:' + c.prId + ':' + info.updated + ':' + rev;
   var hit = cacheGet_(ck);
   if (hit) return hit;
   var all = null;
   if (c.dbId) {
-    if (props_().getProperty('PR_SYNCED') !== c.prId + ':' + info.updated + ':' + rev) all = syncPRCopy_(info, rev);
+    if (props_().getProperty('PR_SYNCED') !== prSyncKey_(info, rev)) all = syncPRCopy_(info, rev);
     if (!all) all = readPRCopy_();
   }
-  if (!all) all = readValues_(info, 'TRACKING PR');
+  if (!all) all = readPRTabs_(info);
   var res = parsePRValues_(all, info);
   cachePut_(ck, res, 21600);
   return res;
 }
-function parsePRValues_(all, info) {
-  var hi = findHeaderRow_(all);
-  if (hi < 0) fail_('shape', 'Tracking PR: kolom "Deskripsi" tidak ditemukan. Pastikan tab pertama memakai format log book.');
-  var parsed = parsePR_(all.slice(hi + 1), todayISO_());
+function prSyncKey_(info, rev) { return 'v2:' + info.id + ':' + info.updated + ':' + (rev || ''); }
+/** tabs: [{name, vals}] → hasil parse gabungan semua tab. */
+function parsePRValues_(tabs, info) {
+  var parts = tabs.map(function (t) { var hi = findHeaderRow_(t.vals); return hi < 0 ? null : { name: t.name, rows: t.vals.slice(hi + 1) }; }).filter(Boolean);
+  if (!parts.length) fail_('shape', 'Tracking PR: kolom "Deskripsi" tidak ditemukan. Pastikan tab memakai format log book.');
+  var parsed = parsePRTabs_(parts, todayISO_());
   if (parsed.items.length < 1) fail_('shape', 'Tracking PR: tidak ada item PR yang terbaca.');
-  return { prs: parsed.prs, items: parsed.items, source: { name: info.name, url: info.url, updated: info.updated, copiedAt: props_().getProperty('PR_SYNCED_AT') || '' }, readAt: Date.now() };
+  var tabInfo = parts.map(function (t) { return { name: t.name, items: parsed.items.filter(function (it) { return it.tab === t.name; }).length }; });
+  return { prs: parsed.prs, items: parsed.items, source: { name: info.name, url: info.url, updated: info.updated, copiedAt: props_().getProperty('PR_SYNCED_AT') || '', tabs: tabInfo }, readAt: Date.now() };
 }
 
 var PR_COPY_TAB = 'PR_DATA';
 /** Salin isi Tracking PR ke tab PR_DATA (semua sebagai teks, tanggal ISO). Mengembalikan nilai yang disalin. */
+var PR_TAB_MARK = '##TAB##';
 function syncPRCopy_(info, rev) {
-  var all = readValues_(info, 'TRACKING PR');
-  if (findHeaderRow_(all) < 0) fail_('shape', 'Tracking PR: kolom "Deskripsi" tidak ditemukan.');
+  var tabs = readPRTabs_(info), all = [];
+  tabs.forEach(function (t) { all.push([PR_TAB_MARK, t.name]); all = all.concat(t.vals); });
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(5000)) return all; // sinkron lain sedang berjalan: pakai data yang sudah dibaca
+  if (!lock.tryLock(5000)) return tabs; // sinkron lain sedang berjalan: pakai data yang sudah dibaca
   try {
     var ss = SpreadsheetApp.openById(cfg_().dbId), sh = ss.getSheetByName(PR_COPY_TAB) || ss.insertSheet(PR_COPY_TAB);
     var width = Math.max(21, all.reduce(function (m, r) { return Math.max(m, r.length); }, 0));
@@ -545,14 +587,20 @@ function syncPRCopy_(info, rev) {
     if (sh.getMaxRows() < rows.length) sh.insertRowsAfter(sh.getMaxRows(), rows.length - sh.getMaxRows());
     if (sh.getMaxColumns && sh.getMaxColumns() < width) sh.insertColumnsAfter(sh.getMaxColumns(), width - sh.getMaxColumns());
     sh.getRange(1, 1, rows.length, width).setNumberFormat('@').setValues(rows);
-    props_().setProperties({ PR_SYNCED: info.id + ':' + info.updated + ':' + (rev || ''), PR_SYNCED_AT: String(Date.now()) });
-    return all;
+    props_().setProperties({ PR_SYNCED: prSyncKey_(info, rev), PR_SYNCED_AT: String(Date.now()) });
+    return tabs;
   } finally { lock.releaseLock(); }
 }
 function readPRCopy_() {
   var sh = SpreadsheetApp.openById(cfg_().dbId).getSheetByName(PR_COPY_TAB);
   if (!sh || sh.getLastRow() < 2) return null;
-  return sh.getDataRange().getValues().slice(1);
+  var rows = sh.getDataRange().getValues().slice(1), tabs = [], cur = null;
+  rows.forEach(function (r) {
+    if (String(r[0]) === PR_TAB_MARK) { cur = { name: String(r[1]), vals: [] }; tabs.push(cur); return; }
+    if (!cur) { cur = { name: 'Tracking PR', vals: [] }; tabs.push(cur); }
+    cur.vals.push(r);
+  });
+  return tabs.length ? tabs : null;
 }
 
 function loadMaster_(fresh) {
@@ -1163,23 +1211,31 @@ var PR_EDITABLE = ['reqDate', 'ccQty', 'ccUnit', 'balance', 'releaseDate', 'poDa
 var PR_DATE_F = { prDate: 1, reqDate: 1, releaseDate: 1, poDate: 1, eta: 1, recvDate: 1 };
 var PR_NUM_F = { qty: 1, ccQty: 1, recvQty: 1 };
 
-function prSheetW_() {
+/** Spreadsheet Tracking PR (untuk ditulis). */
+function prSsW_() {
   var id = cfg_().prId; if (!id) fail_('not_configured', 'Sumber Tracking PR belum diatur.');
-  var ss; try { ss = SpreadsheetApp.openById(id); } catch (e) { fail_('source', 'Tracking PR tidak bisa dibuka.'); }
-  var sheets = ss.getSheets();
-  return sheets.filter(function (s) { return s.getName().trim().toUpperCase() === 'TRACKING PR'; })[0] || sheets[0];
+  try { return SpreadsheetApp.openById(id); } catch (e) { fail_('source', 'Tracking PR tidak bisa dibuka.'); }
 }
-/** Baca Sheet PR langsung (bukan salinan) + cek struktur kolom. */
-function prLive_(sh) {
-  var tz; try { tz = tz_(sh.getParent && sh.getParent().getSpreadsheetTimeZone()); } catch (e) { tz = tz_(); }
-  var vals = sh.getDataRange().getValues().map(function (r) { return r.map(function (v) { return isDate_(v) ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : v; }); });
-  var hi = findHeaderRow_(vals);
-  if (hi < 0) fail_('shape', 'Tracking PR: kolom "Deskripsi" tidak ditemukan.');
-  var h = vals[hi];
-  if (!/pr/i.test(String(h[PR_COLS.prNo])) || !/status/i.test(String(h[PR_COLS.status])) || !/supplier/i.test(String(h[PR_COLS.supplier])))
-    fail_('shape', 'Struktur kolom Tracking PR berubah (No. PR di kolom F, SUPPLIER di S, STATUS di T). Edit dibatalkan agar data tidak tertulis ke kolom yang salah.');
-  var parsed = parsePR_(vals.slice(hi + 1), todayISO_());
-  return { vals: vals, hi: hi, parsed: parsed, rowOf: function (it) { return hi + 2 + it.r; } };
+/**
+ * Baca semua tab log book PR langsung (bukan salinan) + cek struktur kolom tiap tab.
+ * it.tab menunjuk tab asal item → sheetOf(it) / rowOf(it) / tabOf(it).
+ */
+function prLive_() {
+  var ss = prSsW_(), tz; try { tz = tz_(ss.getSpreadsheetTimeZone()); } catch (e) { tz = tz_(); }
+  var tabs = [];
+  pickPRSheets_(ss).forEach(function (sh) {
+    var vals = sheetValues_(sh, tz), hi = findHeaderRow_(vals);
+    if (hi < 0) return;
+    var h = vals[hi], name = sh.getName().trim();
+    if (!/pr/i.test(String(h[PR_COLS.prNo])) || !/status/i.test(String(h[PR_COLS.status])) || !/supplier/i.test(String(h[PR_COLS.supplier])))
+      fail_('shape', 'Struktur kolom tab "' + name + '" berubah (No. PR di kolom F, SUPPLIER di S, STATUS di T). Edit dibatalkan agar data tidak tertulis ke kolom yang salah.');
+    tabs.push({ name: name, sh: sh, vals: vals, hi: hi });
+  });
+  if (!tabs.length) fail_('shape', 'Tracking PR: kolom "Deskripsi" tidak ditemukan.');
+  var byName = {}; tabs.forEach(function (t) { byName[t.name] = t; });
+  var parsed = parsePRTabs_(tabs.map(function (t) { return { name: t.name, rows: t.vals.slice(t.hi + 1) }; }), todayISO_());
+  var tabOf = function (it) { return byName[it.tab] || tabs[0]; };
+  return { tabs: tabs, parsed: parsed, tabOf: tabOf, sheetOf: function (it) { return tabOf(it).sh; }, rowOf: function (it) { return tabOf(it).hi + 2 + it.r; }, last: tabs[tabs.length - 1] };
 }
 /** Bisakah akun pemilik script menulis ke Sheet PR? */
 function prCanWrite_() {
@@ -1236,7 +1292,7 @@ function actEditPR_(me, b) {
   if (!changes.length || changes.length > 100) fail_('invalid', 'Pilih 1–100 item.');
   requirePRWrite_();
   return withLock_(function () {
-    var sh = prSheetW_(), live = prLive_(sh), byId = {}, conflicts = [], plan = [];
+    var live = prLive_(), byId = {}, conflicts = [], plan = [];
     live.parsed.items.forEach(function (it) { byId[it.id] = it; });
     changes.forEach(function (c) {
       var it = byId[c.id];
@@ -1250,7 +1306,7 @@ function actEditPR_(me, b) {
       });
     });
     if (conflicts.length) fail_('conflict', 'Data sudah diubah orang lain di Sheet sejak form dibuka:\n' + conflicts.slice(0, 8).join('\n') + '\nMuat ulang lalu ulangi edit.');
-    prWrite_(function () { plan.forEach(function (p) { writeCell_(sh, p.row, p.f, p.v); }); });
+    prWrite_(function () { plan.forEach(function (p) { writeCell_(live.sheetOf(p.it), p.row, p.f, p.v); }); });
     if (plan.length) afterPRWrite_();
     log_(me.email, 'editPR', plan.map(function (p) { return p.it.prNo + '#' + p.it.no + ' ' + p.f + ': ' + (p.old === null ? '' : p.old) + ' → ' + p.v; }).join('; ').slice(0, 480));
     return { updated: plan.length };
@@ -1293,21 +1349,22 @@ function actAddPRItems_(me, b) {
   var items = cleanNewItems_(b.items), reqIso = pStr_(b.reqDate);
   requirePRWrite_();
   return withLock_(function () {
-    var sh = prSheetW_(), live = prLive_(sh), key = keyOfPR_(pStr_(b.prNo));
+    var live = prLive_(), key = keyOfPR_(pStr_(b.prNo));
     var mine = live.parsed.items.filter(function (it) { return it.pr === key; });
     if (!mine.length) fail_('invalid', 'PR ' + b.prNo + ' tidak ditemukan di Sheet.');
-    var last = mine.reduce(function (a, it) { return it.r > a.r ? it : a; }, mine[0]);
-    var data = live.vals.slice(live.hi + 1), pos = last.r;
+    var lt = live.tabOf(mine[mine.length - 1]), inTab = mine.filter(function (it) { return live.tabOf(it) === lt; });
+    var last = inTab.reduce(function (a, it) { return it.r > a.r ? it : a; }, inTab[0]), sh = lt.sh;
+    var data = lt.vals.slice(lt.hi + 1), pos = last.r;
     while (pos + 1 < data.length && !pStr_(data[pos + 1][PR_COLS.prNo]) && /^-/.test(pStr_(data[pos + 1][PR_COLS.desc]))) pos++;
     var maxNo = mine.reduce(function (m, it) { return Math.max(m, +it.no || 0); }, 0);
-    var raw = live.vals[live.rowOf(last) - 1];
+    var raw = lt.vals[live.rowOf(last) - 1];
     var prNoText = pStr_(raw[PR_COLS.prNo]), prDate = isoToDate_(String(raw[PR_COLS.prDate])) || raw[PR_COLS.prDate];
     var rows = itemRows_(items, maxNo + 1, prNoText, prDate, isoToDate_(reqIso) || (reqIso ? reqIso : raw[PR_COLS.reqDate]));
-    var after = live.hi + 2 + pos; // baris Sheet terakhir milik PR ini
+    var after = lt.hi + 2 + pos; // baris Sheet terakhir milik PR ini (di tab tempat PR itu berada)
     prWrite_(function () { sh.insertRowsAfter(after, rows.length); writeBlock_(sh, after + 1, rows, live.rowOf(last)); });
     afterPRWrite_();
-    log_(me.email, 'addPRItems', prNoText + ': ' + items.map(function (x) { return x.qty + ' ' + x.unit + ' ' + x.desc; }).join('; ').slice(0, 450));
-    return { prNo: prNoText, added: items.length };
+    log_(me.email, 'addPRItems', prNoText + ' [' + lt.name + ']: ' + items.map(function (x) { return x.qty + ' ' + x.unit + ' ' + x.desc; }).join('; ').slice(0, 450));
+    return { prNo: prNoText, added: items.length, tab: lt.name };
   });
 }
 
@@ -1316,16 +1373,16 @@ function nextPRNo_(prs) {
   var max = 0; prs.forEach(function (p) { var m = /(\d+)\s*$/.exec(p.prNo); if (m) max = Math.max(max, +m[1]); });
   return 'PR-' + String(max + 1).padStart(3, '0');
 }
-function actNextPRNo_() { var sh = prSheetW_(); return { prNo: nextPRNo_(prLive_(sh).parsed.prs), canWrite: prCanWrite_() }; }
+function actNextPRNo_() { var live = prLive_(); return { prNo: nextPRNo_(live.parsed.prs), tab: live.last.name, canWrite: prCanWrite_() }; }
 
-/** Tambah PR baru di akhir log book: baris kosong pemisah, item, "U/ keperluan", "Note : ...". */
+/** Tambah PR baru di akhir log book (tab terakhir, mis. "Tracking PR2"): baris kosong pemisah, item, "U/ keperluan", "Note : ...". */
 function actAddPR_(me, b) {
   var items = cleanNewItems_(b.items), prDate = pStr_(b.prDate) || todayISO_(), reqIso = pStr_(b.reqDate);
   if (!isISO_(prDate)) fail_('invalid', 'Tanggal PR tidak valid.');
   if (reqIso && !isISO_(reqIso)) fail_('invalid', 'Tanggal dibutuhkan tidak valid.');
   requirePRWrite_();
   return withLock_(function () {
-    var sh = prSheetW_(), live = prLive_(sh), prNo = pStr_(b.prNo) || nextPRNo_(live.parsed.prs);
+    var live = prLive_(), lt = live.last, sh = lt.sh, prNo = pStr_(b.prNo) || nextPRNo_(live.parsed.prs);
     if (!/^PR/i.test(prNo)) fail_('invalid', 'No. PR harus diawali "PR" (mis. PR-081).');
     if (live.parsed.prs.some(function (p) { return p.key === keyOfPR_(prNo); })) fail_('invalid', prNo + ' sudah ada di Sheet.');
     var rows = itemRows_(items, 1, prNo, isoToDate_(prDate), reqIso ? isoToDate_(reqIso) : '');
@@ -1333,11 +1390,11 @@ function actAddPR_(me, b) {
     if (purpose) { var u = blankRow_(); u[1] = 'U/ ' + purpose.replace(/^u\/\s*/i, ''); rows.push(u); }
     if (note) { var n = blankRow_(); n[1] = 'Note : ' + note.replace(/^note\s*:\s*/i, ''); rows.push(n); }
     var last = sh.getLastRow(), start = last + 2, need = start + rows.length - 1 - sh.getMaxRows();
-    var lastItem = live.parsed.items[live.parsed.items.length - 1];
+    var tabItems = live.parsed.items.filter(function (it) { return live.tabOf(it) === lt; }), lastItem = tabItems[tabItems.length - 1];
     prWrite_(function () { if (need > 0) sh.insertRowsAfter(sh.getMaxRows(), need + 20); writeBlock_(sh, start, rows, lastItem ? live.rowOf(lastItem) : null); });
     afterPRWrite_();
-    log_(me.email, 'addPR', prNo + ': ' + items.length + ' item' + (purpose ? ' · U/ ' + purpose : ''));
-    return { prNo: prNo, added: items.length };
+    log_(me.email, 'addPR', prNo + ' [' + lt.name + ']: ' + items.length + ' item' + (purpose ? ' · U/ ' + purpose : ''));
+    return { prNo: prNo, added: items.length, tab: lt.name };
   });
 }
 
@@ -1449,14 +1506,15 @@ var FOTO_COL = 22, FOTO_HEADER = 'FOTO SJ';
  */
 function writeFotoLinks_(prKey) {
   try {
-    var sh = prSheetW_(), live = prLive_(sh), items = live.parsed.items.filter(function (it) { return it.pr === prKey; });
+    var live = prLive_(), items = live.parsed.items.filter(function (it) { return it.pr === prKey; });
     if (!items.length) return { ok: false, reason: 'PR tidak ditemukan di Sheet' };
     var fotos = readTable_(db_(), 'FOTO_SJ').filter(function (f) { return f.prKey === prKey && f.status !== 'dihapus'; })
       .sort(function (a, b) { return (+a.uploadedAt || 0) - (+b.uploadedAt || 0); });
     return prWrite_(function () {
-      var hdr = sh.getRange(live.hi + 1, FOTO_COL);
-      if (!pStr_(hdr.getValue())) hdr.setValue(FOTO_HEADER);
+      var done = {};
       items.forEach(function (it) {
+        var t = live.tabOf(it), sh = t.sh;
+        if (!done[t.name]) { done[t.name] = 1; var hdr = sh.getRange(t.hi + 1, FOTO_COL); if (!pStr_(hdr.getValue())) hdr.setValue(FOTO_HEADER); }
         var mine = fotos.filter(function (f) {
           var list = String(f.items || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
           return !list.length || list.indexOf(String(it.no)) >= 0;
@@ -1635,8 +1693,16 @@ function findHeaderRow_(rows) {
  * Parse log book PR 21 kolom (baris data sesudah header).
  * @return {{prs: Object[], items: Object[]}}
  */
-function parsePR_(rows, today) {
-  var prs = {}, prOrder = [], items = [], cur = null, last = null, seen = {};
+function parsePR_(rows, today) { return parsePRTabs_([{ name: '', rows: rows }], today); }
+/**
+ * Parse beberapa tab log book sekaligus (mis. "Tracking PR" + lanjutannya "Tracking PR2").
+ * Tiap item membawa `tab` (nama tab) dan `r` (indeks baris sesudah header di tab itu).
+ * @param {{name:string, rows:Array[]}[]} tabs
+ */
+function parsePRTabs_(tabs, today) {
+  var prs = {}, prOrder = [], items = [], seen = {};
+  tabs.forEach(function (tb) {
+  var rows = tb.rows, cur = null, last = null;
   for (var ri = 0; ri < rows.length; ri++) {
     var r = [];
     for (var c = 0; c < 21; c++) { var v = rows[ri][c]; r.push(typeof v === 'string' ? v.trim() : (v === undefined ? '' : v)); }
@@ -1654,6 +1720,7 @@ function parsePR_(rows, today) {
         recvQty: pNum_(r[14]), recvUnit: pStr_(r[15]), recvDate: rc[0], sjNo: pStr_(r[17]), supplier: pStr_(r[18]),
         status: normStatus_(pStr_(r[19])), remarks: pStr_(r[20]), r: ri
       };
+      if (tb.name) cur.tab = tb.name;
       var extra = [rel[1], po[1], eta[1], rc[1]].filter(Boolean);
       if (extra.length) cur.remarks = [cur.remarks].concat(extra).filter(Boolean).join('; ');
       if (!cur.status) cur.status = deriveStatus_(cur);
@@ -1666,6 +1733,7 @@ function parsePR_(rows, today) {
     if (/^u\//i.test(desc) && !p.purpose) p.purpose = desc.slice(2).trim();
     else p.notes = (p.notes + '\n' + desc).trim();
   }
+  });
   var out = prOrder.map(function (k) { var p = prs[k]; p.notes = p.notes.replace(/^Note\s*:\s*\n?/i, '').trim(); return p; });
   items.forEach(function (it, i) {
     var base = it.pr + '--' + (isEmpty_(it.no) ? 'x' : String(it.no).replace(/[^0-9A-Za-z.]/g, '')) + '-' + djb_(normT_(it.desc));
@@ -1851,7 +1919,7 @@ function cleanTx_(t, stockMap) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { guessKat_, katFrom_, pDate_, pNum_, parsePR_, parseMaster_, prToStockFeed_, buildStock_, openLoans_, validateLedgerChange_, cleanTx_, stockKey_, findHeaderRow_, isVoid_ };
+  module.exports = { guessKat_, katFrom_, pDate_, pNum_, parsePR_, parsePRTabs_, parseMaster_, prToStockFeed_, buildStock_, openLoans_, validateLedgerChange_, cleanTx_, stockKey_, findHeaderRow_, isVoid_ };
 }
 
 // ===== Seed.gs =====

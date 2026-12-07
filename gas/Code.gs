@@ -6,7 +6,7 @@
  * POST {action, token?, ...} (text/plain)   → login, setupAdmin, dan aksi admin
  */
 
-var APP_VERSION = '1.9.1';
+var APP_VERSION = '1.10.0';
 var PUBLIC_CACHE_SEC = 60;
 
 function fail_(code, message) { var e = new Error(message); e.code = code; throw e; }
@@ -93,10 +93,10 @@ function doPost(e) {
 /** Deteksi file .gs lama yang tertinggal di proyek Apps Script (fungsi lama menimpa fungsi baru). */
 function staleFiles_() {
   var stale = [];
-  if (String(readValues_).indexOf('tz_(') < 0) stale.push('Data.gs');
+  if (typeof withSourceSs_ !== 'function' || String(withSourceSs_).indexOf('tz_(') < 0) stale.push('Data.gs');
   if (typeof actSetViewerPin_ !== 'function' || String(loadPR_).indexOf('syncPRCopy_') < 0) stale.push('Data.gs/Auth.gs');
   if (String(actSetKat_).indexOf('upsertMaster_') < 0) stale.push('Stock.gs');
-  if (typeof actHapusKendala_ !== 'function' || typeof actSetPics_ !== 'function' || String(actPR_).indexOf('picList_') < 0 || String(listKendala_).indexOf('pDate_') < 0) stale.push('Kendala.gs');
+  if (typeof readPRTabs_ !== 'function' || typeof parsePRTabs_ !== 'function' || typeof actHapusKendala_ !== 'function' || typeof actSetPics_ !== 'function' || String(actPR_).indexOf('picList_') < 0 || String(listKendala_).indexOf('pDate_') < 0) stale.push('Kendala.gs');
   if (typeof saatSheetDiedit !== 'function') stale.push('SheetEdit.gs');
   if (typeof actEditPR_ !== 'function') stale.push('PrEdit.gs');
   if (typeof relayCall_ !== 'function' || typeof writeFotoLinks_ !== 'function' || String(actPR_).indexOf('listFoto_') < 0) stale.push('Foto.gs');
@@ -115,7 +115,7 @@ function srcView_(id) {
 function actGetSettings_() {
   var c = cfg_(), at = props_().getProperty('PR_SYNCED_AT');
   var pc = pinCfg_();
-  return { fotoStore: actFotoStoreInfo_(), prCanWrite: prCanWrite_(), picList: picList_(), staleFiles: staleFiles_(), pin: !!(pc && pc.hash), pinAt: pc && pc.at || null, bound: c.bound, pr: srcView_(c.prId), master: srcView_(c.masterId), db: srcView_(c.dbId), prCopiedAt: at ? +at : null, autoSync: autoSyncOn_() };
+  return { prTabs: prTabsSetting_().join(', '), fotoStore: actFotoStoreInfo_(), prCanWrite: prCanWrite_(), picList: picList_(), staleFiles: staleFiles_(), pin: !!(pc && pc.hash), pinAt: pc && pc.at || null, bound: c.bound, pr: srcView_(c.prId), master: srcView_(c.masterId), db: srcView_(c.dbId), prCopiedAt: at ? +at : null, autoSync: autoSyncOn_() };
 }
 
 /**
@@ -130,11 +130,11 @@ function actSetSources_(me, b) {
   if (masterId && masterId === prId) fail_('invalid', 'Link Master Stok sama dengan link Tracking PR.');
 
   var prInfo = fileInfo_(prId, true);
-  var prVals = readValues_(prInfo, 'TRACKING PR'), hi = findHeaderRow_(prVals);
-  if (hi < 0) fail_('shape', 'Tracking PR: kolom "Deskripsi" tidak ditemukan.');
-  var n = parsePR_(prVals.slice(hi + 1), todayISO_()).items.length;
-  if (!n) fail_('shape', 'Tracking PR: tidak ada item PR yang terbaca.');
-  res.pr = { name: prInfo.name, items: n };
+  var oldTabs = p.getProperty('PR_TABS') || '';
+  if (b.prTabs !== undefined) { var tl = String(b.prTabs || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean).slice(0, 20); if (tl.length) p.setProperty('PR_TABS', tl.join(',')); else p.deleteProperty('PR_TABS'); }
+  var pv; try { pv = parsePRValues_(readPRTabs_(prInfo), prInfo); } catch (e) { if (oldTabs) p.setProperty('PR_TABS', oldTabs); else p.deleteProperty('PR_TABS'); throw e; }
+  var n = pv.items.length;
+  res.pr = { name: prInfo.name, items: n, tabs: pv.source.tabs };
 
   if (masterId) {
     var mInfo = fileInfo_(masterId, true), rows = parseMaster_(readValues_(mInfo, 'MASTER'));

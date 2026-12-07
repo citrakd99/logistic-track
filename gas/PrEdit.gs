@@ -10,23 +10,31 @@ var PR_EDITABLE = ['reqDate', 'ccQty', 'ccUnit', 'balance', 'releaseDate', 'poDa
 var PR_DATE_F = { prDate: 1, reqDate: 1, releaseDate: 1, poDate: 1, eta: 1, recvDate: 1 };
 var PR_NUM_F = { qty: 1, ccQty: 1, recvQty: 1 };
 
-function prSheetW_() {
+/** Spreadsheet Tracking PR (untuk ditulis). */
+function prSsW_() {
   var id = cfg_().prId; if (!id) fail_('not_configured', 'Sumber Tracking PR belum diatur.');
-  var ss; try { ss = SpreadsheetApp.openById(id); } catch (e) { fail_('source', 'Tracking PR tidak bisa dibuka.'); }
-  var sheets = ss.getSheets();
-  return sheets.filter(function (s) { return s.getName().trim().toUpperCase() === 'TRACKING PR'; })[0] || sheets[0];
+  try { return SpreadsheetApp.openById(id); } catch (e) { fail_('source', 'Tracking PR tidak bisa dibuka.'); }
 }
-/** Baca Sheet PR langsung (bukan salinan) + cek struktur kolom. */
-function prLive_(sh) {
-  var tz; try { tz = tz_(sh.getParent && sh.getParent().getSpreadsheetTimeZone()); } catch (e) { tz = tz_(); }
-  var vals = sh.getDataRange().getValues().map(function (r) { return r.map(function (v) { return isDate_(v) ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : v; }); });
-  var hi = findHeaderRow_(vals);
-  if (hi < 0) fail_('shape', 'Tracking PR: kolom "Deskripsi" tidak ditemukan.');
-  var h = vals[hi];
-  if (!/pr/i.test(String(h[PR_COLS.prNo])) || !/status/i.test(String(h[PR_COLS.status])) || !/supplier/i.test(String(h[PR_COLS.supplier])))
-    fail_('shape', 'Struktur kolom Tracking PR berubah (No. PR di kolom F, SUPPLIER di S, STATUS di T). Edit dibatalkan agar data tidak tertulis ke kolom yang salah.');
-  var parsed = parsePR_(vals.slice(hi + 1), todayISO_());
-  return { vals: vals, hi: hi, parsed: parsed, rowOf: function (it) { return hi + 2 + it.r; } };
+/**
+ * Baca semua tab log book PR langsung (bukan salinan) + cek struktur kolom tiap tab.
+ * it.tab menunjuk tab asal item → sheetOf(it) / rowOf(it) / tabOf(it).
+ */
+function prLive_() {
+  var ss = prSsW_(), tz; try { tz = tz_(ss.getSpreadsheetTimeZone()); } catch (e) { tz = tz_(); }
+  var tabs = [];
+  pickPRSheets_(ss).forEach(function (sh) {
+    var vals = sheetValues_(sh, tz), hi = findHeaderRow_(vals);
+    if (hi < 0) return;
+    var h = vals[hi], name = sh.getName().trim();
+    if (!/pr/i.test(String(h[PR_COLS.prNo])) || !/status/i.test(String(h[PR_COLS.status])) || !/supplier/i.test(String(h[PR_COLS.supplier])))
+      fail_('shape', 'Struktur kolom tab "' + name + '" berubah (No. PR di kolom F, SUPPLIER di S, STATUS di T). Edit dibatalkan agar data tidak tertulis ke kolom yang salah.');
+    tabs.push({ name: name, sh: sh, vals: vals, hi: hi });
+  });
+  if (!tabs.length) fail_('shape', 'Tracking PR: kolom "Deskripsi" tidak ditemukan.');
+  var byName = {}; tabs.forEach(function (t) { byName[t.name] = t; });
+  var parsed = parsePRTabs_(tabs.map(function (t) { return { name: t.name, rows: t.vals.slice(t.hi + 1) }; }), todayISO_());
+  var tabOf = function (it) { return byName[it.tab] || tabs[0]; };
+  return { tabs: tabs, parsed: parsed, tabOf: tabOf, sheetOf: function (it) { return tabOf(it).sh; }, rowOf: function (it) { return tabOf(it).hi + 2 + it.r; }, last: tabs[tabs.length - 1] };
 }
 /** Bisakah akun pemilik script menulis ke Sheet PR? */
 function prCanWrite_() {
@@ -83,7 +91,7 @@ function actEditPR_(me, b) {
   if (!changes.length || changes.length > 100) fail_('invalid', 'Pilih 1–100 item.');
   requirePRWrite_();
   return withLock_(function () {
-    var sh = prSheetW_(), live = prLive_(sh), byId = {}, conflicts = [], plan = [];
+    var live = prLive_(), byId = {}, conflicts = [], plan = [];
     live.parsed.items.forEach(function (it) { byId[it.id] = it; });
     changes.forEach(function (c) {
       var it = byId[c.id];
@@ -97,7 +105,7 @@ function actEditPR_(me, b) {
       });
     });
     if (conflicts.length) fail_('conflict', 'Data sudah diubah orang lain di Sheet sejak form dibuka:\n' + conflicts.slice(0, 8).join('\n') + '\nMuat ulang lalu ulangi edit.');
-    prWrite_(function () { plan.forEach(function (p) { writeCell_(sh, p.row, p.f, p.v); }); });
+    prWrite_(function () { plan.forEach(function (p) { writeCell_(live.sheetOf(p.it), p.row, p.f, p.v); }); });
     if (plan.length) afterPRWrite_();
     log_(me.email, 'editPR', plan.map(function (p) { return p.it.prNo + '#' + p.it.no + ' ' + p.f + ': ' + (p.old === null ? '' : p.old) + ' → ' + p.v; }).join('; ').slice(0, 480));
     return { updated: plan.length };
@@ -140,21 +148,22 @@ function actAddPRItems_(me, b) {
   var items = cleanNewItems_(b.items), reqIso = pStr_(b.reqDate);
   requirePRWrite_();
   return withLock_(function () {
-    var sh = prSheetW_(), live = prLive_(sh), key = keyOfPR_(pStr_(b.prNo));
+    var live = prLive_(), key = keyOfPR_(pStr_(b.prNo));
     var mine = live.parsed.items.filter(function (it) { return it.pr === key; });
     if (!mine.length) fail_('invalid', 'PR ' + b.prNo + ' tidak ditemukan di Sheet.');
-    var last = mine.reduce(function (a, it) { return it.r > a.r ? it : a; }, mine[0]);
-    var data = live.vals.slice(live.hi + 1), pos = last.r;
+    var lt = live.tabOf(mine[mine.length - 1]), inTab = mine.filter(function (it) { return live.tabOf(it) === lt; });
+    var last = inTab.reduce(function (a, it) { return it.r > a.r ? it : a; }, inTab[0]), sh = lt.sh;
+    var data = lt.vals.slice(lt.hi + 1), pos = last.r;
     while (pos + 1 < data.length && !pStr_(data[pos + 1][PR_COLS.prNo]) && /^-/.test(pStr_(data[pos + 1][PR_COLS.desc]))) pos++;
     var maxNo = mine.reduce(function (m, it) { return Math.max(m, +it.no || 0); }, 0);
-    var raw = live.vals[live.rowOf(last) - 1];
+    var raw = lt.vals[live.rowOf(last) - 1];
     var prNoText = pStr_(raw[PR_COLS.prNo]), prDate = isoToDate_(String(raw[PR_COLS.prDate])) || raw[PR_COLS.prDate];
     var rows = itemRows_(items, maxNo + 1, prNoText, prDate, isoToDate_(reqIso) || (reqIso ? reqIso : raw[PR_COLS.reqDate]));
-    var after = live.hi + 2 + pos; // baris Sheet terakhir milik PR ini
+    var after = lt.hi + 2 + pos; // baris Sheet terakhir milik PR ini (di tab tempat PR itu berada)
     prWrite_(function () { sh.insertRowsAfter(after, rows.length); writeBlock_(sh, after + 1, rows, live.rowOf(last)); });
     afterPRWrite_();
-    log_(me.email, 'addPRItems', prNoText + ': ' + items.map(function (x) { return x.qty + ' ' + x.unit + ' ' + x.desc; }).join('; ').slice(0, 450));
-    return { prNo: prNoText, added: items.length };
+    log_(me.email, 'addPRItems', prNoText + ' [' + lt.name + ']: ' + items.map(function (x) { return x.qty + ' ' + x.unit + ' ' + x.desc; }).join('; ').slice(0, 450));
+    return { prNo: prNoText, added: items.length, tab: lt.name };
   });
 }
 
@@ -163,16 +172,16 @@ function nextPRNo_(prs) {
   var max = 0; prs.forEach(function (p) { var m = /(\d+)\s*$/.exec(p.prNo); if (m) max = Math.max(max, +m[1]); });
   return 'PR-' + String(max + 1).padStart(3, '0');
 }
-function actNextPRNo_() { var sh = prSheetW_(); return { prNo: nextPRNo_(prLive_(sh).parsed.prs), canWrite: prCanWrite_() }; }
+function actNextPRNo_() { var live = prLive_(); return { prNo: nextPRNo_(live.parsed.prs), tab: live.last.name, canWrite: prCanWrite_() }; }
 
-/** Tambah PR baru di akhir log book: baris kosong pemisah, item, "U/ keperluan", "Note : ...". */
+/** Tambah PR baru di akhir log book (tab terakhir, mis. "Tracking PR2"): baris kosong pemisah, item, "U/ keperluan", "Note : ...". */
 function actAddPR_(me, b) {
   var items = cleanNewItems_(b.items), prDate = pStr_(b.prDate) || todayISO_(), reqIso = pStr_(b.reqDate);
   if (!isISO_(prDate)) fail_('invalid', 'Tanggal PR tidak valid.');
   if (reqIso && !isISO_(reqIso)) fail_('invalid', 'Tanggal dibutuhkan tidak valid.');
   requirePRWrite_();
   return withLock_(function () {
-    var sh = prSheetW_(), live = prLive_(sh), prNo = pStr_(b.prNo) || nextPRNo_(live.parsed.prs);
+    var live = prLive_(), lt = live.last, sh = lt.sh, prNo = pStr_(b.prNo) || nextPRNo_(live.parsed.prs);
     if (!/^PR/i.test(prNo)) fail_('invalid', 'No. PR harus diawali "PR" (mis. PR-081).');
     if (live.parsed.prs.some(function (p) { return p.key === keyOfPR_(prNo); })) fail_('invalid', prNo + ' sudah ada di Sheet.');
     var rows = itemRows_(items, 1, prNo, isoToDate_(prDate), reqIso ? isoToDate_(reqIso) : '');
@@ -180,10 +189,10 @@ function actAddPR_(me, b) {
     if (purpose) { var u = blankRow_(); u[1] = 'U/ ' + purpose.replace(/^u\/\s*/i, ''); rows.push(u); }
     if (note) { var n = blankRow_(); n[1] = 'Note : ' + note.replace(/^note\s*:\s*/i, ''); rows.push(n); }
     var last = sh.getLastRow(), start = last + 2, need = start + rows.length - 1 - sh.getMaxRows();
-    var lastItem = live.parsed.items[live.parsed.items.length - 1];
+    var tabItems = live.parsed.items.filter(function (it) { return live.tabOf(it) === lt; }), lastItem = tabItems[tabItems.length - 1];
     prWrite_(function () { if (need > 0) sh.insertRowsAfter(sh.getMaxRows(), need + 20); writeBlock_(sh, start, rows, lastItem ? live.rowOf(lastItem) : null); });
     afterPRWrite_();
-    log_(me.email, 'addPR', prNo + ': ' + items.length + ' item' + (purpose ? ' · U/ ' + purpose : ''));
-    return { prNo: prNo, added: items.length };
+    log_(me.email, 'addPR', prNo + ' [' + lt.name + ']: ' + items.length + ' item' + (purpose ? ' · U/ ' + purpose : ''));
+    return { prNo: prNo, added: items.length, tab: lt.name };
   });
 }

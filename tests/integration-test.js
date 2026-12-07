@@ -196,7 +196,7 @@ t('Mode script di Master: cukup link PR → PR disalin ke tab PR_DATA di Master'
   // sumber PR berubah → muat ulang (fresh) menyalin ulang
   const src = e3.__files.PRSHEETID00000000000000000000000000000000002; src.ss.sheets[0].data[2][14] = 20; src.updated = Date.now() + 1000;
   const st2 = h.get({ action: 'stock', fresh: '1' }).data; assert.strictEqual(st2.items.find(i => /^Helm Orange/.test(i.name)).inQty, 20);
-  assert.strictEqual(String(copy.data[3][14]), '20', 'PR_DATA ikut diperbarui');
+  assert.strictEqual(String(copy.data[4][14]), '20', 'PR_DATA ikut diperbarui');
   const s2 = h.post({ action: 'setAutoSync', token: a, on: true }); assert.ok(s2.data.autoSync);
   // kategori & data barang dari aplikasi ditulis langsung ke tab MASTER
   const msh = ms.getSheetByName('MASTER');

@@ -12,6 +12,13 @@ Jika admin mengaktifkan **PIN viewer** (Pengaturan → PIN viewer), aplikasi mem
 - **Excel** mengunduh item yang sedang tampil. **Cetak / PDF** membuka dialog cetak; pilih *Simpan sebagai PDF*.
 - Data PR **tidak bisa diubah di aplikasi**. Perubahan dilakukan di Google Sheet Tracking PR oleh tim logistik, lalu muncul di aplikasi begitu tombol **↻ Muat ulang** ditekan. Tanpa menekan tombol itu, data diperbarui otomatis tiap 5 menit.
 
+### Tracking PR di beberapa tab
+- Aplikasi membaca **semua tab bernama "Tracking PR…"** (mis. `Tracking PR` berisi PR-001 s/d PR-143, lalu lanjutannya `Tracking PR2`) dan menggabungkannya menjadi satu daftar.
+- Tab rekap/turunan seperti **Belum Selesai**, **Ringkasan**, dan **Sheet1** **dilewati**, karena isinya salinan dari tab utama (kalau ikut dibaca, item jadi dobel).
+- Saat log book pindah ke tab baru, cukup beri nama yang diawali `Tracking PR` (mis. `Tracking PR3`). Aplikasi otomatis ikut membacanya setelah **↻ Muat ulang**.
+- Tab yang terbaca, beserta jumlah itemnya, terlihat di **Pengaturan → Sumber data**. Kalau nama tab tidak diawali "Tracking PR", isi kolom **Tab Tracking PR** (dipisah koma, mis. `Log 2025, Log 2026`), lalu klik **Uji & simpan**. Kosongkan kolom itu untuk kembali ke mode otomatis.
+- Edit item & foto SJ ditulis ke tab asal item. **Tambah item** ditulis ke tab tempat PR itu berada. **PR baru** ditulis di akhir tab terakhir (mis. `Tracking PR2`), dan nomornya dilanjutkan dari semua tab.
+
 ### Edit Tracking PR dari aplikasi (admin)
 Syarat: akun pemilik script (ahadaja@gmail.com) adalah **Editor** di Sheet Tracking PR — status terlihat di **Pengaturan → Sumber data**.
 - **Edit item:** Daftar PR → buka item → **Edit item**. Kolom Cost Control (qty/sat release, balance, tgl release), Procurement (tgl PO, No. PO, estimasi kirim, supplier), Kedatangan (qty/sat terima, tgl terima, No. SJ), tgl dibutuhkan, status, remarks. Status disarankan otomatis (mis. tgl terima + qty terima → *Close*), tetap bisa diubah.
@@ -113,7 +120,8 @@ Setiap aksi yang mengubah data (catat keluar / pinjam / serah APD, kembali, kore
 |---|---|
 | *Sumber data belum diatur* | Admin belum mengisi Pengaturan → Sumber data. |
 | *File tidak bisa dibuka oleh akun pemilik Apps Script* | File belum dibagikan ke akun Google yang men-deploy Apps Script. Bagikan minimal sebagai *Pelihat*. |
-| *Kolom "Deskripsi" tidak ditemukan* | Format Tracking PR berubah. Tab pertama (atau tab bernama `TRACKING PR`) harus memakai format log book, dengan judul kolom B = `Deskripsi`. |
+| *Kolom "Deskripsi" tidak ditemukan* | Format Tracking PR berubah. Tab yang dibaca (semua tab bernama `Tracking PR…`, atau tab pertama jika tidak ada) harus memakai format log book, dengan judul kolom B = `Deskripsi`. |
+| *Item / PR terbaru tidak muncul* | Kemungkinan PR ditulis di tab baru yang namanya tidak diawali "Tracking PR". Ganti nama tabnya, atau isi **Pengaturan → Sumber data → Tab Tracking PR**. |
 | *Kolom "Nama Barang" tidak ditemukan* | Master Stok harus punya tab `MASTER` dengan judul kolom `Nama Barang · Satuan · Kategori · Stok Awal · Lokasi Rak · Stok Minimum · Catatan`. |
 | *Argumen tak valid: timeZone* saat Uji & simpan | Sudah diperbaiki di v1.3.0: file yang dibuka dengan akses Pelihat tidak mengirim zona waktu. Tempel ulang `dist/LoGistic.gs` ke Apps Script lalu **Kelola deployment → Edit → Versi baru → Terapkan**. |
 | Tampilan lama / fitur baru tidak muncul (versi di bawah halaman tidak sesuai) | Browser masih memakai file lama. Di laptop tekan **Ctrl+Shift+R**; di HP tutup lalu buka lagi aplikasinya. Mulai v1.5.0 setiap rilis otomatis memaksa file baru dimuat. |

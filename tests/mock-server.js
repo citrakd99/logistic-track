@@ -9,7 +9,10 @@ const MID = 'DEMOMASTERGSHEET0000000000000000000000001';
 const relay = createEnv({ dir: 'relay', email: 'prc.citrakd@gmail.com' }); relay.setup();
 const g = createEnv({ boundId: MID, email: 'ahadaja@gmail.com', urlFetch: (u, p) => relay.doPost({ postData: { contents: p.payload } }).content }), env = g.__env;
 const prRows = process.argv[2] ? prRowsFromXlsx(process.argv[2]) : [['No.', 'Deskripsi', 'Qty', 'Sat', 'Tanggal', 'PR'], [1, 'Helm Orange', 20, 'pcs', '2026-11-01', 'PR-001', '', '', '', '', '', '', '', '', 12, 'pcs', '2026-11-05', 'SJ1', 'Toko A', 'Close', '']];
-env.__addSheetFile('DEMOPRSHEET00000000000000000000000000000001', 'TRACKING PR (demo)', 'TRACKING PR', prRows);
+if (process.argv[2]) { // semua tab file .xlsx ikut dimuat (mis. "Tracking PR" + "Tracking PR2" + tab rekap)
+  const X = require('xlsx'), wb = X.readFile(process.argv[2], { cellDates: true });
+  env.__addSheetFileTabs('DEMOPRSHEET00000000000000000000000000000001', 'TRACKING PR (demo)', wb.SheetNames.map(n => [n, X.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: '', raw: true })]));
+} else env.__addSheetFile('DEMOPRSHEET00000000000000000000000000000001', 'TRACKING PR (demo)', 'TRACKING PR', prRows);
 env.__addSheetFile(MID, 'Master Stok (demo)', 'MASTER', [['Nama Barang', 'Satuan', 'Kategori', 'Stok Awal', 'Lokasi Rak', 'Stok Minimum', 'Catatan'],
   ['Sepatu Safety Boot Kuning uk. 41', 'Pasang', 'Material', 6, 'A1', 2, ''], ['Helm Orange + Tali Dagu NSA', 'Pcs', 'Material', 10, 'A2', 3, ''], ['Mesin Bor', 'Unit', 'Alat', 3, 'B1', 1, '']]);
 g.setup();

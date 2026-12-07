@@ -105,14 +105,15 @@ var FOTO_COL = 22, FOTO_HEADER = 'FOTO SJ';
  */
 function writeFotoLinks_(prKey) {
   try {
-    var sh = prSheetW_(), live = prLive_(sh), items = live.parsed.items.filter(function (it) { return it.pr === prKey; });
+    var live = prLive_(), items = live.parsed.items.filter(function (it) { return it.pr === prKey; });
     if (!items.length) return { ok: false, reason: 'PR tidak ditemukan di Sheet' };
     var fotos = readTable_(db_(), 'FOTO_SJ').filter(function (f) { return f.prKey === prKey && f.status !== 'dihapus'; })
       .sort(function (a, b) { return (+a.uploadedAt || 0) - (+b.uploadedAt || 0); });
     return prWrite_(function () {
-      var hdr = sh.getRange(live.hi + 1, FOTO_COL);
-      if (!pStr_(hdr.getValue())) hdr.setValue(FOTO_HEADER);
+      var done = {};
       items.forEach(function (it) {
+        var t = live.tabOf(it), sh = t.sh;
+        if (!done[t.name]) { done[t.name] = 1; var hdr = sh.getRange(t.hi + 1, FOTO_COL); if (!pStr_(hdr.getValue())) hdr.setValue(FOTO_HEADER); }
         var mine = fotos.filter(function (f) {
           var list = String(f.items || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
           return !list.length || list.indexOf(String(it.no)) >= 0;

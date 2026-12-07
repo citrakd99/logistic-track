@@ -62,8 +62,8 @@ function fileInfo_(id, fresh) {
   return info;
 }
 
-/** Baca semua nilai satu tab. Google Sheet dibaca langsung; .xlsx dikonversi ke salinan sementara lalu dihapus. */
-function readValues_(info, preferTab) {
+/** Buka file sumber sebagai Spreadsheet (.xlsx dikonversi ke salinan sementara lalu dihapus), jalankan fn(ss, tz). */
+function withSourceSs_(info, fn) {
   var ssId = info.id, tmpId = null;
   if (info.mime !== MimeType.GOOGLE_SHEETS) {
     if (!/spreadsheetml|ms-excel|csv/.test(info.mime)) fail_('source', '"' + info.name + '" bukan file spreadsheet.');
@@ -73,14 +73,52 @@ function readValues_(info, preferTab) {
   }
   try {
     var ss = SpreadsheetApp.openById(ssId), tz; try { tz = tz_(ss.getSpreadsheetTimeZone()); } catch (e) { tz = tz_(); }
-    var sheets = ss.getSheets();
-    var sh = sheets.filter(function (s) { return s.getName().trim().toUpperCase() === preferTab; })[0] || sheets[0];
-    return sh.getDataRange().getValues().map(function (r) {
-      return r.map(function (v) { return isDate_(v) ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : v; });
-    });
+    return fn(ss, tz);
   } finally {
     if (tmpId) { try { Drive.Files.remove(tmpId); } catch (e) { try { DriveApp.getFileById(tmpId).setTrashed(true); } catch (e2) { /* biarkan */ } } }
   }
+}
+function sheetValues_(sh, tz) {
+  return sh.getDataRange().getValues().map(function (r) {
+    return r.map(function (v) { return isDate_(v) ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : v; });
+  });
+}
+/** Baca semua nilai satu tab (tab bernama preferTab, atau tab pertama). */
+function readValues_(info, preferTab) {
+  return withSourceSs_(info, function (ss, tz) {
+    var sheets = ss.getSheets();
+    var sh = sheets.filter(function (s) { return s.getName().trim().toUpperCase() === preferTab; })[0] || sheets[0];
+    return sheetValues_(sh, tz);
+  });
+}
+
+/**
+ * Tab log book Tracking PR yang dibaca. Default (otomatis): semua tab bernama "Tracking PR…"
+ * (mis. "Tracking PR" + lanjutannya "Tracking PR2"), sesuai urutan tab di file.
+ * Tab turunan/rekap ("Belum Selesai", "Ringkasan", "Sheet1") dilewati agar item tidak dobel.
+ * Admin bisa menentukan daftar tab sendiri di Pengaturan (PR_TABS, dipisah koma).
+ */
+var PR_TAB_SKIP = /belum\s*selesai|ringkas|summary|rekap|dashboard/i;
+function prTabsSetting_() { return String(props_().getProperty('PR_TABS') || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean); }
+function pickPRSheets_(ss) {
+  var sheets = ss.getSheets(), want = prTabsSetting_();
+  if (want.length) {
+    var up = sheets.map(function (s) { return s.getName().trim().toUpperCase(); });
+    var picked = want.map(function (w) { var i = up.indexOf(w.toUpperCase()); return i < 0 ? null : sheets[i]; }).filter(Boolean);
+    if (!picked.length) fail_('shape', 'Tab Tracking PR "' + want.join(', ') + '" tidak ditemukan di file. Periksa Pengaturan → Sumber data.');
+    return picked;
+  }
+  var auto = sheets.filter(function (s) { var n = s.getName().trim(); return /^tracking\s*pr/i.test(n) && !PR_TAB_SKIP.test(n); });
+  return auto.length ? auto : [sheets[0]];
+}
+/** Baca semua tab log book PR → [{name, vals}] (tab tanpa header "Deskripsi" dilewati). */
+function readPRTabs_(info) {
+  return withSourceSs_(info, function (ss, tz) {
+    var tabs = pickPRSheets_(ss).map(function (sh) { return { name: sh.getName().trim(), vals: sheetValues_(sh, tz) }; })
+      .filter(function (t) { return findHeaderRow_(t.vals) >= 0; });
+    if (!tabs.length) fail_('shape', 'Tracking PR: kolom "Deskripsi" tidak ditemukan. Pastikan tab memakai format log book.');
+    return tabs;
+  });
 }
 
 /**
@@ -90,34 +128,38 @@ function readValues_(info, preferTab) {
 function loadPR_(fresh) {
   var c = cfg_();
   if (!c.prId) fail_('not_configured', 'Sumber Tracking PR belum diatur admin.');
-  var rev = props_().getProperty('PR_REV') || '', info = fileInfo_(c.prId, fresh), ck = 'pr:' + c.prId + ':' + info.updated + ':' + rev;
+  var rev = (props_().getProperty('PR_REV') || '') + '|' + prTabsSetting_().join(','), info = fileInfo_(c.prId, fresh), ck = 'pr2:' + c.prId + ':' + info.updated + ':' + rev;
   var hit = cacheGet_(ck);
   if (hit) return hit;
   var all = null;
   if (c.dbId) {
-    if (props_().getProperty('PR_SYNCED') !== c.prId + ':' + info.updated + ':' + rev) all = syncPRCopy_(info, rev);
+    if (props_().getProperty('PR_SYNCED') !== prSyncKey_(info, rev)) all = syncPRCopy_(info, rev);
     if (!all) all = readPRCopy_();
   }
-  if (!all) all = readValues_(info, 'TRACKING PR');
+  if (!all) all = readPRTabs_(info);
   var res = parsePRValues_(all, info);
   cachePut_(ck, res, 21600);
   return res;
 }
-function parsePRValues_(all, info) {
-  var hi = findHeaderRow_(all);
-  if (hi < 0) fail_('shape', 'Tracking PR: kolom "Deskripsi" tidak ditemukan. Pastikan tab pertama memakai format log book.');
-  var parsed = parsePR_(all.slice(hi + 1), todayISO_());
+function prSyncKey_(info, rev) { return 'v2:' + info.id + ':' + info.updated + ':' + (rev || ''); }
+/** tabs: [{name, vals}] → hasil parse gabungan semua tab. */
+function parsePRValues_(tabs, info) {
+  var parts = tabs.map(function (t) { var hi = findHeaderRow_(t.vals); return hi < 0 ? null : { name: t.name, rows: t.vals.slice(hi + 1) }; }).filter(Boolean);
+  if (!parts.length) fail_('shape', 'Tracking PR: kolom "Deskripsi" tidak ditemukan. Pastikan tab memakai format log book.');
+  var parsed = parsePRTabs_(parts, todayISO_());
   if (parsed.items.length < 1) fail_('shape', 'Tracking PR: tidak ada item PR yang terbaca.');
-  return { prs: parsed.prs, items: parsed.items, source: { name: info.name, url: info.url, updated: info.updated, copiedAt: props_().getProperty('PR_SYNCED_AT') || '' }, readAt: Date.now() };
+  var tabInfo = parts.map(function (t) { return { name: t.name, items: parsed.items.filter(function (it) { return it.tab === t.name; }).length }; });
+  return { prs: parsed.prs, items: parsed.items, source: { name: info.name, url: info.url, updated: info.updated, copiedAt: props_().getProperty('PR_SYNCED_AT') || '', tabs: tabInfo }, readAt: Date.now() };
 }
 
 var PR_COPY_TAB = 'PR_DATA';
 /** Salin isi Tracking PR ke tab PR_DATA (semua sebagai teks, tanggal ISO). Mengembalikan nilai yang disalin. */
+var PR_TAB_MARK = '##TAB##';
 function syncPRCopy_(info, rev) {
-  var all = readValues_(info, 'TRACKING PR');
-  if (findHeaderRow_(all) < 0) fail_('shape', 'Tracking PR: kolom "Deskripsi" tidak ditemukan.');
+  var tabs = readPRTabs_(info), all = [];
+  tabs.forEach(function (t) { all.push([PR_TAB_MARK, t.name]); all = all.concat(t.vals); });
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(5000)) return all; // sinkron lain sedang berjalan: pakai data yang sudah dibaca
+  if (!lock.tryLock(5000)) return tabs; // sinkron lain sedang berjalan: pakai data yang sudah dibaca
   try {
     var ss = SpreadsheetApp.openById(cfg_().dbId), sh = ss.getSheetByName(PR_COPY_TAB) || ss.insertSheet(PR_COPY_TAB);
     var width = Math.max(21, all.reduce(function (m, r) { return Math.max(m, r.length); }, 0));
@@ -129,14 +171,20 @@ function syncPRCopy_(info, rev) {
     if (sh.getMaxRows() < rows.length) sh.insertRowsAfter(sh.getMaxRows(), rows.length - sh.getMaxRows());
     if (sh.getMaxColumns && sh.getMaxColumns() < width) sh.insertColumnsAfter(sh.getMaxColumns(), width - sh.getMaxColumns());
     sh.getRange(1, 1, rows.length, width).setNumberFormat('@').setValues(rows);
-    props_().setProperties({ PR_SYNCED: info.id + ':' + info.updated + ':' + (rev || ''), PR_SYNCED_AT: String(Date.now()) });
-    return all;
+    props_().setProperties({ PR_SYNCED: prSyncKey_(info, rev), PR_SYNCED_AT: String(Date.now()) });
+    return tabs;
   } finally { lock.releaseLock(); }
 }
 function readPRCopy_() {
   var sh = SpreadsheetApp.openById(cfg_().dbId).getSheetByName(PR_COPY_TAB);
   if (!sh || sh.getLastRow() < 2) return null;
-  return sh.getDataRange().getValues().slice(1);
+  var rows = sh.getDataRange().getValues().slice(1), tabs = [], cur = null;
+  rows.forEach(function (r) {
+    if (String(r[0]) === PR_TAB_MARK) { cur = { name: String(r[1]), vals: [] }; tabs.push(cur); return; }
+    if (!cur) { cur = { name: 'Tracking PR', vals: [] }; tabs.push(cur); }
+    cur.vals.push(r);
+  });
+  return tabs.length ? tabs : null;
 }
 
 function loadMaster_(fresh) {

@@ -376,7 +376,7 @@
         ${kv('Qty release', isEmpty(it.ccQty) ? '' : esc(fmtN(it.ccQty) + ' ' + it.ccUnit))}${kv('Balance CC', esc(it.balance))}${kv('Tgl release', esc(fmtD(it.releaseDate, true)))}
         ${kv('No. PO', esc(it.poNo))}${kv('Tgl PO', esc(fmtD(it.poDate, true)))}${kv('Estimasi kirim', esc(fmtD(it.eta, true)))}
         ${kv('Supplier', esc(it.supplier))}${kv('Diterima', isEmpty(it.recvQty) ? '' : esc(fmtN(it.recvQty) + ' ' + it.recvUnit) + (rb ? ' ' + balBadge(rb) : ''))}
-        ${kv('Tgl terima', esc(fmtD(it.recvDate, true)))}${kv('No. SJ', esc(it.sjNo))}${kv('Keterangan', esc(it.remarks))}
+        ${kv('Tgl terima', esc(fmtD(it.recvDate, true)))}${kv('No. SJ', esc(it.sjNo))}${kv('Keterangan', esc(it.remarks))}${state.pr.source && state.pr.source.tabs && state.pr.source.tabs.length > 1 ? kv('Tab Sheet', esc(it.tab)) : ''}
         ${kv('Untuk', esc(p.purpose))}${kv('Catatan PR', esc(p.notes))}
       </dl>
       <fieldset><legend>Kendala &amp; action plan</legend>${kendalaCards(kendalaOf(it).filter(k => k.status !== 'batal'))}</fieldset>
@@ -500,10 +500,10 @@
   async function openNewPR() {
     const L = itemLinesForm('np');
     openDrawer({ eyebrow: 'Admin · PR baru', title: 'Buat PR baru', body: '<div class="loading">Mengambil nomor PR berikutnya…</div>' });
-    let nx = ''; try { const r = await apiPost('nextPRNo'); nx = r.prNo; state.prCanWrite = r.canWrite; } catch (e) { /* isi manual */ }
+    let nx = '', ntab = ''; try { const r = await apiPost('nextPRNo'); nx = r.prNo; ntab = r.tab || ''; state.prCanWrite = r.canWrite; } catch (e) { /* isi manual */ }
     openDrawer({
       eyebrow: 'Admin · PR baru', title: 'Buat PR baru',
-      body: `${prWriteHint()}<div class="grid2"><div class="f"><label for="npNo">No. PR</label><input class="inp mono" id="npNo" value="${esc(nx)}"></div>
+      body: `${prWriteHint()}${ntab ? `<div class="hint">PR baru ditulis di akhir tab <b>${esc(ntab)}</b>.</div>` : ''}<div class="grid2"><div class="f"><label for="npNo">No. PR</label><input class="inp mono" id="npNo" value="${esc(nx)}"></div>
           <div class="f"><label for="npDate">Tanggal PR</label><input class="inp" type="date" id="npDate" value="${today()}"></div>
           <div class="f"><label for="npReq">Tgl dibutuhkan</label><input class="inp" type="date" id="npReq"></div>
           <div class="f"><label for="npFor">Untuk / keperluan</label><input class="inp" id="npFor" placeholder="mis. pemasangan pagar"></div>
@@ -1236,6 +1236,8 @@
         ${st.pr ? `<div class="src"><b>Salinan PR di Master (tab PR_DATA)</b><span class="dim">${st.prCopiedAt ? 'Terakhir disalin ' + esc(fmtDT(st.prCopiedAt)) : 'Belum pernah disalin'} · sinkron otomatis ${st.autoSync ? '<b>aktif (10 menit)</b>' : 'mati'}</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button class="btn sm" id="cSync">Sinkron sekarang</button><button class="btn sm" id="cAuto">${st.autoSync ? 'Matikan' : 'Nyalakan'} sinkron otomatis</button></div></div>` : ''}
         <div class="f"><label for="cPr">Link Tracking PR</label><input class="inp" id="cPr" placeholder="https://docs.google.com/spreadsheets/d/…" value="${st.pr ? esc(st.pr.url || '') : ''}"></div>
+        ${(() => { const tb = state.pr && state.pr.source && state.pr.source.tabs; return tb && tb.length ? `<div class="src"><b>Tab Tracking PR yang dibaca</b><span class="dim">${tb.map(x => `${esc(x.name)} (${x.items} item)`).join(' · ')}</span></div>` : ''; })()}
+        <div class="f"><label for="cTabs">Tab Tracking PR <span class="dim">(kosongkan = otomatis: semua tab bernama "Tracking PR…", tab rekap seperti "Belum Selesai" dilewati)</span></label><input class="inp" id="cTabs" placeholder="mis. Tracking PR, Tracking PR2" value="${esc(st.prTabs || '')}"></div>
         ${st.bound ? '' : `<div class="f"><label for="cMs">Link Master Stok <span class="dim">(opsional)</span></label><input class="inp" id="cMs" value="${st.master ? esc(st.master.url || '') : ''}"></div>
         <div class="f"><label for="cDb">Link Data Sheet <span class="dim">(kosongkan untuk dibuat otomatis)</span></label><input class="inp" id="cDb" value="${st.db ? esc(st.db.url || '') : ''}"></div>`}
         <div id="cErr"></div><div><button class="btn primary" id="cSave">Uji & simpan</button></div></section>
@@ -1269,8 +1271,8 @@
     $('#cSave').onclick = async () => {
       const b = $('#cSave'); b.disabled = true; b.textContent = 'Menguji file…'; $('#cErr').innerHTML = '';
       try {
-        const r = await apiPost('setSources', st.bound ? { prUrl: val('cPr') } : { prUrl: val('cPr'), masterUrl: val('cMs'), dbUrl: val('cDb') });
-        $('#cErr').innerHTML = `<div class="ok-box">Tersimpan. Tracking PR: ${r.pr.items} item${r.master ? ` · Master: ${r.master.items} barang` : ''}${r.dbCreated ? ' · Data Sheet baru dibuat' : ''}.</div>`;
+        const r = await apiPost('setSources', Object.assign(st.bound ? { prUrl: val('cPr') } : { prUrl: val('cPr'), masterUrl: val('cMs'), dbUrl: val('cDb') }, { prTabs: $('#cTabs').value.trim() }));
+        $('#cErr').innerHTML = `<div class="ok-box">Tersimpan. Tracking PR: ${r.pr.items} item${r.pr.tabs ? ' (' + r.pr.tabs.map(x => esc(x.name) + ': ' + x.items).join(', ') + ')' : ''}${r.master ? ` · Master: ${r.master.items} barang` : ''}${r.dbCreated ? ' · Data Sheet baru dibuat' : ''}.</div>`;
         state.pr = null; state.stock = null; setTimeout(() => render(), 1500);
       } catch (e) { showErr('cErr', e.message); b.disabled = false; b.textContent = 'Uji & simpan'; }
     };
@@ -1320,7 +1322,7 @@
 
   // ---------- start ----------
   async function boot() {
-    $('#ver').textContent = 'v1.9.1';
+    $('#ver').textContent = 'v1.10.0';
     route();
     if (!API()) return;
     try { state.status = await apiGet('status'); } catch (e) { /* ditangani di tiap tampilan */ }
